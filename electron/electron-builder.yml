@@ -1,0 +1,48 @@
+appId: com.tradenova.erp
+productName: TradeNova ERP
+copyright: Copyright © 2026 TradeNova ERP
+asar: true
+directories:
+  output: release
+  buildResources: electron/assets
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - electron/assets/icon.ico
+  - electron/assets/icon-512.png
+  - package.json
+  - "!scripts/**/*"
+  - "!.env*"
+  - "!firebase*.json"
+  - "!firestore.*"
+  - "!*.md"
+  - "!*.bat"
+  - "!release/**/*"
+  - "!**/*.map"
+asarUnpack:
+  - node_modules/better-sqlite3/**/*
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: electron/assets/icon.ico
+  artifactName: TradeNova-ERP-Setup.exe
+  # Optional Windows code signing (NO certificates are bundled).
+  # To sign in CI or locally on Windows, set environment variables:
+  #   CSC_LINK=path\to\certificate.pfx
+  #   CSC_KEY_PASSWORD=your-certificate-password
+  # Un-signed installers will display a Windows SmartScreen prompt.
+  verifyUpdateCodeSignature: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: TradeNova ERP
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  installerIcon: electron/assets/icon.ico
+  uninstallerIcon: electron/assets/icon.ico
+  installerHeaderIcon: electron/assets/icon.ico

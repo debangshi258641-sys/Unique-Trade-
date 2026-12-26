@@ -1,0 +1,159 @@
+{
+  "entities": {
+    "Business": {
+      "title": "Business",
+      "description": "Tenant root document for a wholesale business workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "legalName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "tradeName": { "type": "string", "maxLength": 200 },
+        "gstin": { "type": "string", "maxLength": 20 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "version": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "legalName", "ownerUid", "currency", "version"]
+    },
+    "BusinessMember": {
+      "title": "BusinessMember",
+      "description": "Maps a Firebase Auth UID to a role and assigned shop scope inside a business. Never stores local password hashes.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": {
+          "type": "string",
+          "enum": [
+            "super_admin",
+            "business_owner",
+            "business_admin",
+            "shop_manager",
+            "accountant",
+            "billing_operator",
+            "inventory_manager",
+            "purchase_manager",
+            "sales_executive",
+            "viewer"
+          ]
+        },
+        "isActive": { "type": "boolean" },
+        "allShopsAccess": { "type": "boolean" },
+        "assignedShopIds": { "type": "array" },
+        "version": { "type": "integer" }
+      },
+      "required": ["uid", "businessId", "email", "fullName", "role", "isActive", "version"]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "Physical shop branch or warehouse location under a business.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "isActive": { "type": "boolean" },
+        "version": { "type": "integer" }
+      },
+      "required": ["id", "businessId", "name", "code", "isActive", "version"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Wholesale catalog SKU record scoped to a business and shop.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "stockQty": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "version": { "type": "integer" }
+      },
+      "required": ["id", "businessId", "shopId", "sku", "name", "version"]
+    },
+    "FinancialDocument": {
+      "title": "FinancialDocument",
+      "description": "Immutable finalized sales invoice, purchase bill, return, ledger, payment, or journal entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "documentNumber": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["draft", "finalized", "cancelled", "reversed"] },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "version": { "type": "integer" }
+      },
+      "required": ["id", "businessId", "shopId", "status", "version"]
+    },
+    "Device": {
+      "title": "Device",
+      "description": "Registered client device authorized for offline-first sync.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "assignedShopId": { "type": "string", "maxLength": 80 },
+        "assignedUserId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "invoicePrefixCode": { "type": "string", "maxLength": 12 }
+      },
+      "required": ["deviceId", "businessId", "deviceName", "status"]
+    },
+    "BackupMetadata": {
+      "title": "BackupMetadata",
+      "description": "Metadata for an independent cloud disaster-recovery backup stored in Firebase Storage.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "storagePath": { "type": "string", "maxLength": 300 },
+        "checksumSha256": { "type": "string", "maxLength": 128 },
+        "schemaVersion": { "type": "integer" },
+        "createdByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "businessId", "checksumSha256", "schemaVersion", "createdByUid"]
+    }
+  },
+  "firestore": {
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "Root tenant workspace document"
+    },
+    "/businesses/{businessId}/members/{uid}": {
+      "schema": { "$ref": "#/entities/BusinessMember" },
+      "description": "Tenant RBAC membership and shop scope records (no password hashes)"
+    },
+    "/businesses/{businessId}/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Business shop branches"
+    },
+    "/businesses/{businessId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Catalog products scoped to shopId"
+    },
+    "/businesses/{businessId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/FinancialDocument" },
+      "description": "Sales invoices (finalized records immutable except authorized cancellation/reversal)"
+    },
+    "/businesses/{businessId}/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/FinancialDocument" },
+      "description": "Purchase invoices"
+    },
+    "/businesses/{businessId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/Device" },
+      "description": "Authorized sync devices and invoice sequence codes"
+    },
+    "/businesses/{businessId}/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupMetadata" },
+      "description": "Disaster-recovery backup metadata records"
+    }
+  }
+}

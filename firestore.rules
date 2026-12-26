@@ -1,0 +1,336 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---- Global Deny by Default ----
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Reusable Hardening Helpers ----
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 80 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function memberPath(businessId) {
+      return /databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid);
+    }
+
+    function isMember(businessId) {
+      return isSignedIn()
+        && isValidId(businessId)
+        && exists(memberPath(businessId))
+        && get(memberPath(businessId)).data.isActive == true;
+    }
+
+    function memberData(businessId) {
+      return get(memberPath(businessId)).data;
+    }
+
+    function hasRole(businessId, roles) {
+      return isMember(businessId) && memberData(businessId).role in roles;
+    }
+
+    function isAdmin(businessId) {
+      return hasRole(businessId, ['super_admin', 'business_owner', 'business_admin']);
+    }
+
+    function isSuperAdmin(businessId) {
+      return hasRole(businessId, ['super_admin', 'business_owner']);
+    }
+
+    function canAccessShop(businessId, shopId) {
+      return isMember(businessId) && (
+        isAdmin(businessId)
+        || memberData(businessId).allShopsAccess == true
+        || (memberData(businessId).assignedShopIds is list
+            && memberData(businessId).assignedShopIds.size() <= 50
+            && shopId in memberData(businessId).assignedShopIds)
+      );
+    }
+
+    function hasNoPasswordFields(data) {
+      return !('passwordHash' in data) && !('passwordSalt' in data) && !('password' in data);
+    }
+
+    // ---- Connection Health Check (read-only ping) ----
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow write: if false;
+    }
+
+    // ---- Tenant Root: Businesses ----
+    match /businesses/{businessId} {
+      allow get: if isValidId(businessId) && isMember(businessId);
+      allow list: if false;
+      allow create: if isValidId(businessId)
+        && isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.currency == 'INR'
+        && request.resource.data.version is int
+        && request.resource.data.legalName is string
+        && request.resource.data.legalName.size() >= 1
+        && request.resource.data.legalName.size() <= 200
+        && hasNoPasswordFields(request.resource.data);
+      allow update: if isValidId(businessId)
+        && isAdmin(businessId)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.businessId == resource.data.businessId
+        && hasNoPasswordFields(request.resource.data);
+      allow delete: if false;
+
+      // ---- Members & RBAC (PII isolated; no password hashes allowed) ----
+      match /members/{uid} {
+        allow get: if isValidId(uid) && isMember(businessId) && (request.auth.uid == uid || isAdmin(businessId));
+        allow list: if isAdmin(businessId);
+        // First owner bootstrap or admin enrollment only — blocks unauthorized self-join
+        allow create: if isValidId(uid)
+          && hasNoPasswordFields(request.resource.data)
+          && request.resource.data.businessId == businessId
+          && request.resource.data.uid == uid
+          && request.resource.data.role is string
+          && (
+            (request.auth.uid == uid
+              && request.auth.token.email_verified == true
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid
+              && request.resource.data.role == 'super_admin')
+            || (isAdmin(businessId) && (isSuperAdmin(businessId) || !(request.resource.data.role in ['super_admin', 'business_owner'])))
+          );
+        allow update: if isValidId(uid)
+          && isAdmin(businessId)
+          && hasNoPasswordFields(request.resource.data)
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.businessId == resource.data.businessId
+          && (isSuperAdmin(businessId) || !(request.resource.data.role in ['super_admin', 'business_owner']));
+        allow delete: if false;
+      }
+
+      // ---- Custom Roles ----
+      match /roles/{roleId} {
+        allow get: if isValidId(roleId) && isMember(businessId);
+        allow list: if isMember(businessId);
+        allow create, update: if isValidId(roleId)
+          && isSuperAdmin(businessId)
+          && request.resource.data.businessId == businessId;
+        allow delete: if isValidId(roleId) && isSuperAdmin(businessId);
+      }
+
+      // ---- Shops & Warehouses ----
+      match /shops/{shopId} {
+        allow get: if isValidId(shopId) && canAccessShop(businessId, shopId);
+        allow list: if isMember(businessId) && (isAdmin(businessId) || resource.data.id in memberData(businessId).assignedShopIds);
+        allow create, update: if isValidId(shopId)
+          && isAdmin(businessId)
+          && request.resource.data.businessId == businessId
+          && hasNoPasswordFields(request.resource.data);
+        allow delete: if false;
+      }
+
+      match /warehouses/{warehouseId} {
+        allow get: if isValidId(warehouseId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId);
+        allow create, update: if isValidId(warehouseId)
+          && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'inventory_manager'])
+          && request.resource.data.businessId == businessId;
+        allow delete: if false;
+      }
+
+      // ---- Master Catalog: Products, Categories, Batches, Customers, Suppliers ----
+      match /products/{productId} {
+        allow get: if isValidId(productId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId) && (isAdmin(businessId) || resource.data.shopId in memberData(businessId).assignedShopIds);
+        allow create, update: if isValidId(productId)
+          && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'inventory_manager'])
+          && request.resource.data.businessId == businessId
+          && canAccessShop(businessId, request.resource.data.shopId);
+        allow delete: if false;
+      }
+
+      match /categories/{categoryId} {
+        allow get: if isValidId(categoryId) && isMember(businessId);
+        allow list: if isMember(businessId);
+        allow create, update: if isValidId(categoryId)
+          && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'inventory_manager'])
+          && request.resource.data.businessId == businessId;
+        allow delete: if false;
+      }
+
+      match /product_batches/{batchId} {
+        allow get: if isValidId(batchId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId) && (isAdmin(businessId) || resource.data.shopId in memberData(businessId).assignedShopIds);
+        allow create, update: if isValidId(batchId)
+          && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'inventory_manager', 'purchase_manager'])
+          && request.resource.data.businessId == businessId;
+        allow delete: if false;
+      }
+
+      match /customers/{customerId} {
+        allow get: if isValidId(customerId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId) && (isAdmin(businessId) || resource.data.shopId in memberData(businessId).assignedShopIds);
+        allow create, update: if isValidId(customerId)
+          && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'accountant', 'billing_operator', 'sales_executive'])
+          && request.resource.data.businessId == businessId
+          && canAccessShop(businessId, request.resource.data.shopId);
+        allow delete: if false;
+      }
+
+      match /suppliers/{supplierId} {
+        allow get: if isValidId(supplierId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId) && (isAdmin(businessId) || resource.data.shopId in memberData(businessId).assignedShopIds);
+        allow create, update: if isValidId(supplierId)
+          && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'accountant', 'purchase_manager'])
+          && request.resource.data.businessId == businessId
+          && canAccessShop(businessId, request.resource.data.shopId);
+        allow delete: if false;
+      }
+
+      // ---- Financial Transactions (Immutable once finalized; no deletion!) ----
+      match /invoices/{invoiceId} {
+        allow get: if isValidId(invoiceId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId) && (isAdmin(businessId) || resource.data.shopId in memberData(businessId).assignedShopIds);
+        allow create: if isValidId(invoiceId)
+          && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'billing_operator', 'sales_executive'])
+          && request.resource.data.businessId == businessId
+          && canAccessShop(businessId, request.resource.data.shopId);
+        allow update: if isValidId(invoiceId)
+          && request.resource.data.businessId == businessId
+          && canAccessShop(businessId, resource.data.shopId)
+          && (
+            (resource.data.status == 'draft' && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'billing_operator', 'sales_executive']))
+            || (resource.data.status == 'finalized'
+                && isAdmin(businessId)
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'cancelledBy', 'cancellationReason', 'amountPaid', 'balanceDue', 'paymentStatus', 'returnedAmount', 'updatedAt', 'version']))
+          );
+        allow delete: if false;
+      }
+
+      match /purchases/{purchaseId} {
+        allow get: if isValidId(purchaseId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId) && (isAdmin(businessId) || resource.data.shopId in memberData(businessId).assignedShopIds);
+        allow create: if isValidId(purchaseId)
+          && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'purchase_manager'])
+          && request.resource.data.businessId == businessId;
+        allow update: if isValidId(purchaseId)
+          && request.resource.data.businessId == businessId
+          && (
+            (resource.data.status == 'draft' && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'purchase_manager']))
+            || (resource.data.status == 'finalized'
+                && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'accountant'])
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'returnedAmount', 'updatedAt', 'version']))
+          );
+        allow delete: if false;
+      }
+
+      // ---- Immutable Append-Only Ledgers, Movements, Payments, Returns & Journals ----
+      match /sales_returns/{returnId} {
+        allow get: if isValidId(returnId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId);
+        allow create: if isValidId(returnId) && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager']) && request.resource.data.businessId == businessId;
+        allow update, delete: if false;
+      }
+
+      match /purchase_returns/{returnId} {
+        allow get: if isValidId(returnId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId);
+        allow create: if isValidId(returnId) && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'purchase_manager']) && request.resource.data.businessId == businessId;
+        allow update, delete: if false;
+      }
+
+      match /payments/{paymentId} {
+        allow get: if isValidId(paymentId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId);
+        allow create: if isValidId(paymentId)
+          && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'accountant', 'billing_operator', 'sales_executive'])
+          && request.resource.data.businessId == businessId;
+        allow update, delete: if false;
+      }
+
+      match /customer_ledger/{entryId} {
+        allow get: if isValidId(entryId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId);
+        allow create: if isValidId(entryId) && isMember(businessId) && request.resource.data.businessId == businessId;
+        allow update, delete: if false;
+      }
+
+      match /supplier_ledger/{entryId} {
+        allow get: if isValidId(entryId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId);
+        allow create: if isValidId(entryId) && isMember(businessId) && request.resource.data.businessId == businessId;
+        allow update, delete: if false;
+      }
+
+      match /stock_movements/{movementId} {
+        allow get: if isValidId(movementId) && canAccessShop(businessId, resource.data.shopId);
+        allow list: if isMember(businessId);
+        allow create: if isValidId(movementId) && isMember(businessId) && request.resource.data.businessId == businessId;
+        allow update, delete: if false;
+      }
+
+      match /stock_transfers/{transferId} {
+        allow get: if isValidId(transferId) && isMember(businessId);
+        allow list: if isMember(businessId);
+        allow create: if isValidId(transferId) && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'inventory_manager']) && request.resource.data.businessId == businessId;
+        allow update, delete: if false;
+      }
+
+      match /journal_entries/{entryId} {
+        allow get: if isValidId(entryId) && isMember(businessId);
+        allow list: if hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'accountant']);
+        allow create: if isValidId(entryId) && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'accountant']) && request.resource.data.businessId == businessId;
+        allow update, delete: if false;
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isValidId(expenseId) && isMember(businessId);
+        allow list: if hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'accountant']);
+        allow create: if isValidId(expenseId) && hasRole(businessId, ['super_admin', 'business_owner', 'business_admin', 'shop_manager', 'accountant']) && request.resource.data.businessId == businessId;
+        allow update, delete: if false;
+      }
+
+      // ---- Audit Logs (Append-only) ----
+      match /audit_logs/{logId} {
+        allow get, list: if isAdmin(businessId) || hasRole(businessId, ['accountant']);
+        allow create: if isValidId(logId) && isMember(businessId) && request.resource.data.businessId == businessId;
+        allow update, delete: if false;
+      }
+
+      // ---- Sync Metadata, Conflicts, Devices & Backups ----
+      match /devices/{deviceId} {
+        allow get, list: if isMember(businessId);
+        allow create, update: if isValidId(deviceId) && isMember(businessId) && request.resource.data.businessId == businessId;
+        allow delete: if isValidId(deviceId) && isAdmin(businessId);
+      }
+
+      match /sync_operations/{opId} {
+        allow get, list: if isAdmin(businessId);
+        allow create, update: if isValidId(opId) && isMember(businessId) && request.resource.data.businessId == businessId;
+        allow delete: if false;
+      }
+
+      match /sync_conflicts/{conflictId} {
+        allow get, list: if isAdmin(businessId);
+        allow create: if isValidId(conflictId) && isMember(businessId) && request.resource.data.businessId == businessId;
+        allow update: if isValidId(conflictId) && isAdmin(businessId) && request.resource.data.businessId == businessId;
+        allow delete: if false;
+      }
+
+      match /backups/{backupId} {
+        allow get, list: if isAdmin(businessId);
+        allow create: if isValidId(backupId) && isSuperAdmin(businessId) && request.resource.data.businessId == businessId && request.resource.data.createdByUid == request.auth.uid;
+        allow update, delete: if false;
+      }
+
+      match /settings/{settingId} {
+        allow get: if isValidId(settingId) && isMember(businessId);
+        allow list: if isAdmin(businessId);
+        allow create, update: if isValidId(settingId) && isAdmin(businessId) && request.resource.data.businessId == businessId;
+        allow delete: if false;
+      }
+    }
+  }
+}

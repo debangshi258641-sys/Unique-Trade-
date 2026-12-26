@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "TradeNova ERP",
+  "description": "Wholesale billing, inventory, customer, supplier, and multi-shop management ERP with INR accounting and offline-first IndexedDB storage.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
